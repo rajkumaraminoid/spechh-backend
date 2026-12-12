@@ -1,0 +1,27 @@
+# docker compose up --build   (API on http://localhost:8000, docs at /docs when ENVIRONMENT=dev)
+services:
+  db:
+    image: postgres:16
+    environment:
+      POSTGRES_USER: lexnote
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:-lexnote}
+      POSTGRES_DB: lexnote
+      POSTGRES_INITDB_ARGS: "--encoding=UTF8"
+    volumes: [pgdata:/var/lib/postgresql/data]
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U lexnote"]
+      interval: 5s
+      retries: 10
+  api:
+    build: .
+    depends_on:
+      db: { condition: service_healthy }
+    env_file: .env
+    environment:
+      DATABASE_URL: postgresql+psycopg://lexnote:${POSTGRES_PASSWORD:-lexnote}@db:5432/lexnote
+      STORAGE_DIR: /data/storage
+    volumes: [audio:/data/storage]
+    ports: ["8000:8000"]
+volumes:
+  pgdata:
+  audio:
