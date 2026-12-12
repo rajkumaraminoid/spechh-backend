@@ -1,25 +1,71 @@
 from datetime import datetime
 
-from sqlalchemy import select, update
+from sqlalchemy import select
+from sqlalchemy.dialects.mysql import insert as mysql_insert
+from sqlalchemy.dialects.postgresql import insert as pg_insert
+from sqlalchemy.dialects.sqlite import insert as sqlite_insert
 from sqlalchemy.orm import Session
 
 from ..models import Counter
+
 
 START = {"client": 1000, "meeting": 3000}
 
 
 def next_value(db: Session, name: str) -> int:
-    """Atomically increment and return a named counter (row lock on Postgres, serialized write on SQLite)."""
-    res = db.execute(update(Counter).where(Counter.name == name).values(value=Counter.value + 1).returning(Counter.value)).first()
-    if res is None:
-        db.add(Counter(name=name, value=START.get(name, 0) + 1))
-        try:
-            db.flush()
-        except Exception:  # another request created it first
-            db.rollback()
-            return next_value(db, name)
-        return START.get(name, 0) + 1
-    return res[0]
+    """Atomically increment and return a named counter."""
+
+    dialect = db.get_bind().dialect.name
+    initial_value = START.get(name, 0) + 1
+    counter = Counter.__table__
+
+    # MySQL / Railway MySQL
+    if dialect in ("mysql", "mariadb"):
+
+        stmt = mysql_insert(counter).values(
+            name=name,
+            value=initial_value
+        )
+
+        stmt = stmt.on_duplicate_key_update(
+            value=counter.c.value + 1
+        )
+
+        db.execute(stmt)
+
+        return db.execute(
+            select(counter.c.value)
+            .where(counter.c.name == name)
+            .with_for_update()
+        ).scalar_one()
+
+    # PostgreSQL
+    elif dialect == "postgresql":
+
+        stmt = pg_insert(counter).values(
+            name=name,
+            value=initial_value
+        )
+
+    # SQLite
+    elif dialect == "sqlite":
+
+        stmt = sqlite_insert(counter).values(
+            name=name,
+            value=initial_value
+        )
+
+    else:
+        raise RuntimeError(
+            f"Unsupported database dialect: {dialect}"
+        )
+
+    stmt = stmt.on_conflict_do_update(
+        index_elements=[counter.c.name],
+        set_={"value": counter.c.value + 1}
+    ).returning(counter.c.value)
+
+    return db.execute(stmt).scalar_one()
 
 
 def client_id(db: Session) -> str:
